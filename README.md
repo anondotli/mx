@@ -7,6 +7,8 @@ A secure, privacy-focused Haraka email server for anonymous email forwarding.
 - **Anonymous Forwarding**: Accepts emails for `@anon.li` aliases and verified custom domains (including catch-all), forwarding them to the alias owner's verified recipients
 - **Reply System**: Replies via `@reply.anon.li` tokenized addresses; only an allowlist of headers is passed on, so the user's address, IP and mail client never reach the correspondent
 - **PGP Encryption**: Forwards PGP/MIME-encrypted copies to recipients who uploaded a public key
+  (recipients with `pgp_encrypt_subject` on also get the Subject encrypted: RFC 9788 protected
+  headers inside, `[...]` outside)
 - **Privacy Protection**: Removes tracking pixels and tracking link parameters from forwarded copies; bounces that would reveal the recipient's real address are never passed back to the sender
 - **SRS Support**: Implements the Sender Rewriting Scheme to keep SPF passing when forwarding
 - **DKIM / ARC Signing**: Signs all outbound mail (custom domains with their own key) and ARC-seals forwarded mail

@@ -199,16 +199,20 @@ async function queueRawMessage({ uuid, from, to, raw, notes }) {
 
 // `headers`: [name, value] pairs for the outer (unencrypted) message. Headers
 // to DROP are removed before encryption — they may belong inside the entity.
-async function buildEncryptedCopy(raw, publicKey, headers) {
+// With `encryptSubject`, the final headers (this copy's From and Reply-To
+// included) are copied inside and the outer Subject is obscured.
+async function buildEncryptedCopy(raw, publicKey, headers, { encryptSubject = false } = {}) {
     const drops = headers.filter(([, value]) => value === DROP);
-    const { transportHeaders, mimeEntity } = pgpMime.extractMimeEntity(setRawHeaders(raw, drops));
-    const encryptedArmor = await pgpEncrypt.encryptMime(mimeEntity, publicKey);
-
-    let block = transportHeaders;
+    let { transportHeaders, mimeEntity } = pgpMime.extractMimeEntity(setRawHeaders(raw, drops));
     for (const [name, value] of headers) {
-        if (value && value !== DROP) block = replaceHeaderInBlock(block, name, value);
+        if (value && value !== DROP) transportHeaders = replaceHeaderInBlock(transportHeaders, name, value);
     }
-    return Buffer.from(pgpMime.buildPgpMimeMessage(block, encryptedArmor), 'latin1');
+    if (encryptSubject) {
+        ({ transportHeaders, mimeEntity } = pgpMime.protectHeaders(transportHeaders, mimeEntity));
+    }
+
+    const encryptedArmor = await pgpEncrypt.encryptMime(mimeEntity, publicKey);
+    return Buffer.from(pgpMime.buildPgpMimeMessage(transportHeaders, encryptedArmor), 'latin1');
 }
 
 // Validates one recipient and mints its reply token. Returns null for an
@@ -247,7 +251,10 @@ async function buildCopy(plugin, { recipient, label, replyTo }, { raw, headers, 
 
     if (recipient.pgpPublicKey) {
         try {
-            return { encrypted: true, message: await buildEncryptedCopy(raw, recipient.pgpPublicKey, copyHeaders) };
+            const message = await buildEncryptedCopy(raw, recipient.pgpPublicKey, copyHeaders, {
+                encryptSubject: recipient.pgpEncryptSubject === true,
+            });
+            return { encrypted: true, message };
         } catch (err) {
             plugin.logwarn(`PGP/MIME failed for ${label}, sending unencrypted: ${err.message}`);
         }

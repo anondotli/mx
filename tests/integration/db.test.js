@@ -59,7 +59,7 @@ describe('lib/db.js against the website schema', { skip }, () => {
         it('returns verified recipients in order, skipping unverified ones', async () => {
             const u = await user();
             const a = await alias({ userId: u.id });
-            const r1 = await recipient({ userId: u.id, pgpPublicKey: 'KEY' });
+            const r1 = await recipient({ userId: u.id, pgpPublicKey: 'KEY', pgp_encrypt_subject: true });
             const r2 = await recipient({ userId: u.id, verified: false });
             const r3 = await recipient({ userId: u.id });
             await link(a, r3, 2);
@@ -70,8 +70,8 @@ describe('lib/db.js against the website schema', { skip }, () => {
             assert.equal(found.id, a.id);
             assert.equal(found.userId, u.id);
             assert.deepEqual(found.recipients, [
-                { email: r1.email, pgpPublicKey: 'KEY' },
-                { email: r3.email, pgpPublicKey: null },
+                { email: r1.email, pgpPublicKey: 'KEY', pgpEncryptSubject: true },
+                { email: r3.email, pgpPublicKey: null, pgpEncryptSubject: false },
             ]);
         });
 
@@ -79,7 +79,7 @@ describe('lib/db.js against the website schema', { skip }, () => {
             const u = await user();
             const legacy = await recipient({ userId: u.id });
             const a = await alias({ userId: u.id, recipientId: legacy.id });
-            assert.deepEqual((await db.lookupAlias(a.email)).recipients, [{ email: legacy.email, pgpPublicKey: null }]);
+            assert.deepEqual((await db.lookupAlias(a.email)).recipients, [{ email: legacy.email, pgpPublicKey: null, pgpEncryptSubject: false }]);
 
             const unverified = await recipient({ userId: u.id, verified: false });
             const b = await alias({ userId: u.id, recipientId: legacy.id });
@@ -183,14 +183,14 @@ describe('lib/db.js against the website schema', { skip }, () => {
             const email = `hello@${d.domain}`;
             const found = await db.lookupAlias(email);
             assert.equal(found.id, null);
-            assert.deepEqual(found.recipients, [{ email: r.email, pgpPublicKey: null }]);
+            assert.deepEqual(found.recipients, [{ email: r.email, pgpPublicKey: null, pgpEncryptSubject: false }]);
             assert.equal(await countAliases(email), 0, 'an RCPT alone creates nothing');
 
             const created = await db.createCatchAllAlias(found);
             assert.equal(created.email, email);
             assert.equal(created.userId, u.id);
             assert.equal(created.organizationId, null);
-            assert.deepEqual(created.recipients, [{ email: r.email, pgpPublicKey: null }]);
+            assert.deepEqual(created.recipients, [{ email: r.email, pgpPublicKey: null, pgpEncryptSubject: false }]);
 
             const row = (await pg.query('SELECT * FROM aliases WHERE email = $1', [email])).rows[0];
             assert.equal(row.format, 'RANDOM');

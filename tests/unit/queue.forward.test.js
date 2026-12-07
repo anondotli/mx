@@ -655,6 +655,51 @@ describe('queue.forward PGP copies', () => {
         assert.match(plain, /\.secret line/);
         assert.equal(logs.warn.length, 1);
     });
+
+    it('encrypts the subject only for recipients who turned it on', async () => {
+        const { publicKey, privateKey } = await openpgp.generateKey({
+            type: 'ecc', curve: 'curve25519', userIDs: [{ email: 'me@example.net' }], format: 'armored',
+        });
+        const { queued, run } = setup();
+        const raw = 'From: a@shop.example\r\nTo: shop@anon.li\r\nSubject: Order 4411 shipped\r\n' +
+            'Message-ID: <m1@shop.example>\r\nContent-Type: text/plain\r\n\r\nbody\r\n';
+        const txn = await receivedTransaction(raw, {
+            notes: { alias: alias([
+                { email: 'me@example.net', pgpPublicKey: publicKey, pgpEncryptSubject: true },
+                { email: 'other@example.net', pgpPublicKey: publicKey, pgpEncryptSubject: false },
+            ]) },
+            mailFrom: new Address('a@shop.example'),
+        });
+
+        assert.equal((await run(txn)).code, OK);
+        const byRcpt = Object.fromEntries(queued.map(q => [q.rcpt_to[0].address, q]));
+        const decrypt = async (message) => {
+            const armored = message.slice(message.indexOf('-----BEGIN PGP MESSAGE-----'), message.indexOf('-----END PGP MESSAGE-----') + 25);
+            const { data } = await openpgp.decrypt({
+                message: await openpgp.readMessage({ armoredMessage: armored }),
+                decryptionKeys: await openpgp.readPrivateKey({ armoredKey: privateKey }),
+                format: 'binary',
+            });
+            return Buffer.from(data).toString('latin1');
+        };
+
+        const hidden = (await readStored(byRcpt['me@example.net'])).toString('utf8');
+        assert.match(hidden, /^Subject: \[\.\.\.\]$/m);
+        assert.ok(!hidden.includes('4411'), 'the subject is nowhere in the clear');
+        const replyTo = /^Reply-To: (.*@reply\.anon\.li)$/m.exec(hidden)[1];
+
+        const inner = await decrypt(hidden);
+        const innerHeaders = inner.slice(0, inner.indexOf('\r\n\r\n'));
+        assert.match(innerHeaders, /^Subject: Order 4411 shipped$/m);
+        assert.match(innerHeaders, /hp="cipher"; protected-headers="v1"/);
+        assert.match(innerHeaders, /^HP-Outer: Subject: \[\.\.\.\]$/m);
+        assert.ok(innerHeaders.includes(`Reply-To: ${replyTo}`), "the copy's own reply token is protected too");
+        assert.match(inner, /\r\nbody\r\n/);
+
+        const visible = (await readStored(byRcpt['other@example.net'])).toString('utf8');
+        assert.match(visible, /^Subject: Order 4411 shipped$/m);
+        assert.doesNotMatch(await decrypt(visible), /HP-Outer/);
+    });
 });
 
 describe('queue.forward reply mode', () => {

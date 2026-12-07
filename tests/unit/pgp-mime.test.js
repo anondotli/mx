@@ -147,3 +147,94 @@ describe('extractMimeEntity header placement', () => {
         );
     });
 });
+
+describe('pgp-mime protectHeaders', () => {
+    const outerBlock = [
+        'Received: from mx.shop.example by mx.anon.li',
+        'From: "Shop" <news@shop.example>',
+        'To: shop@anon.li',
+        'Subject: Your order #4411',
+        '\tships today',
+        'Date: Thu, 1 Jan 2026 09:00:00 +0000',
+        'Message-ID: <m1@shop.example>',
+        'X-Privacy: Tracking-Removed',
+        'Reply-To: tok@reply.anon.li',
+    ].join('\r\n');
+    const entity = Buffer.from('Content-Type: text/plain; charset=utf-8\r\n\r\nbody line\r\n', 'latin1');
+
+    const splitEntity = (buf) => {
+        const text = buf.toString('latin1');
+        const eoh = text.indexOf('\r\n\r\n');
+        return { headers: text.slice(0, eoh), body: text.slice(eoh + 4) };
+    };
+
+    it('obscures the outer Subject and keeps every other outer header as it was', () => {
+        const { transportHeaders } = pgpMime.protectHeaders(outerBlock, entity);
+        const lines = transportHeaders.split('\r\n');
+
+        assert.ok(lines.includes('Subject: [...]'));
+        assert.ok(!transportHeaders.includes('4411'), 'no part of the real subject stays outside');
+        assert.ok(!transportHeaders.includes('ships today'), 'folded continuation removed too');
+        for (const kept of ['Received: from mx.shop.example by mx.anon.li', 'From: "Shop" <news@shop.example>',
+            'To: shop@anon.li', 'Message-ID: <m1@shop.example>', 'X-Privacy: Tracking-Removed',
+            'Reply-To: tok@reply.anon.li', 'Date: Thu, 1 Jan 2026 09:00:00 +0000']) {
+            assert.ok(lines.includes(kept), kept);
+        }
+        assert.equal(lines.filter(l => /^subject/i.test(l)).length, 1);
+    });
+
+    it('also replaces the obsolete "Subject :" form and duplicates', () => {
+        const block = 'From: a@b.example\r\nSubject : one\r\nsubject: two';
+        const { transportHeaders } = pgpMime.protectHeaders(block, entity);
+        assert.equal(transportHeaders, 'From: a@b.example\r\nSubject: [...]');
+    });
+
+    it('puts the real headers, the hp markers and HP-Outer records inside', () => {
+        const { mimeEntity } = pgpMime.protectHeaders(outerBlock, entity);
+        const { headers } = splitEntity(mimeEntity);
+        const lines = headers.split('\r\n');
+
+        assert.ok(headers.includes('Subject: Your order #4411\r\n\tships today'), 'real subject, folding intact');
+        assert.ok(lines.includes('From: "Shop" <news@shop.example>'));
+        assert.ok(lines.includes('Reply-To: tok@reply.anon.li'));
+        assert.ok(lines.includes('Message-ID: <m1@shop.example>'));
+        assert.match(headers, /^Content-Type: multipart\/mixed; boundary="hp-[0-9a-f-]+"; hp="cipher"; protected-headers="v1"$/m);
+
+        const hpOuter = lines.filter(l => l.startsWith('HP-Outer: '));
+        assert.deepEqual(hpOuter, [
+            'HP-Outer: From: "Shop" <news@shop.example>',
+            'HP-Outer: To: shop@anon.li',
+            'HP-Outer: Date: Thu, 1 Jan 2026 09:00:00 +0000',
+            'HP-Outer: Message-ID: <m1@shop.example>',
+            'HP-Outer: Reply-To: tok@reply.anon.li',
+            'HP-Outer: Subject: [...]',
+        ]);
+        assert.ok(!headers.includes('Received:'), 'trace headers stay outside only');
+        assert.ok(!headers.includes('X-Privacy'), 'X- headers stay outside only');
+    });
+
+    it('wraps the original entity unchanged as the only part', () => {
+        const { mimeEntity } = pgpMime.protectHeaders(outerBlock, entity);
+        const { headers, body } = splitEntity(mimeEntity);
+        const boundary = /boundary="([^"]+)"/.exec(headers)[1];
+
+        assert.equal(body, `--${boundary}\r\n${entity.toString('latin1')}\r\n--${boundary}--\r\n`);
+    });
+
+    it('keeps 8-bit header and body bytes', () => {
+        const block = Buffer.from('From: a@b.example\r\nSubject: café', 'latin1').toString('latin1');
+        const body = Buffer.from([0x43, 0x6f, 0x6e, 0x74, 0x65, 0x6e, 0x74, 0x2d, 0x54, 0x79, 0x70, 0x65, 0x3a, 0x20,
+            0x74, 0x65, 0x78, 0x74, 0x2f, 0x70, 0x6c, 0x61, 0x69, 0x6e, 0x0d, 0x0a, 0x0d, 0x0a, 0xe9, 0x0d, 0x0a]);
+        const { mimeEntity } = pgpMime.protectHeaders(block, body);
+
+        assert.ok(mimeEntity.includes(Buffer.from([0x63, 0x61, 0x66, 0xe9])), 'subject byte kept');
+        assert.ok(mimeEntity.includes(body), 'entity bytes kept');
+    });
+
+    it('adds no Subject when the message has none', () => {
+        const { transportHeaders, mimeEntity } = pgpMime.protectHeaders('From: a@b.example', entity);
+        assert.equal(transportHeaders, 'From: a@b.example');
+        assert.ok(!mimeEntity.toString('latin1').includes('Subject'));
+        assert.ok(mimeEntity.toString('latin1').includes('HP-Outer: From: a@b.example'));
+    });
+});
