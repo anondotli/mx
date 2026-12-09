@@ -237,4 +237,60 @@ describe('pgp-mime protectHeaders', () => {
         assert.ok(!mimeEntity.toString('latin1').includes('Subject'));
         assert.ok(mimeEntity.toString('latin1').includes('HP-Outer: From: a@b.example'));
     });
+
+    it('keeps To and Cc display names inside only', () => {
+        const block = [
+            'From: "GOG.com" <noreply@gog.example>',
+            'To: John Doe <shop@anon.li>',
+            'Cc: "Doe, Jane" <jane@x.example>, bob@y.example (Bob)',
+            'Subject: Your email was changed',
+        ].join('\r\n');
+        const { transportHeaders, mimeEntity } = pgpMime.protectHeaders(block, entity);
+        const outerLines = transportHeaders.split('\r\n');
+
+        assert.ok(outerLines.includes('To: shop@anon.li'));
+        assert.ok(outerLines.includes('Cc: jane@x.example, bob@y.example'));
+        assert.ok(outerLines.includes('From: "GOG.com" <noreply@gog.example>'), 'the sender keeps its name');
+        for (const name of ['John', 'Jane', 'Bob']) assert.ok(!transportHeaders.includes(name), name);
+
+        const { headers } = splitEntity(mimeEntity);
+        const innerLines = headers.split('\r\n');
+        assert.ok(innerLines.includes('To: John Doe <shop@anon.li>'));
+        assert.ok(innerLines.includes('Cc: "Doe, Jane" <jane@x.example>, bob@y.example (Bob)'));
+        assert.ok(innerLines.includes('HP-Outer: To: shop@anon.li'));
+        assert.ok(innerLines.includes('HP-Outer: Cc: jane@x.example, bob@y.example'));
+    });
+
+    it('rewrites every form of recipient field to bare addresses', () => {
+        const latin1 = (s) => Buffer.from(s, 'utf8').toString('latin1');
+        const cases = [
+            ['To: shop@anon.li', 'To: shop@anon.li'],
+            ['To: =?UTF-8?B?Sm9obiBEb2U=?= <shop@anon.li>', 'To: shop@anon.li'],
+            [latin1('To: Jöhn <shop@anon.li>'), 'To: shop@anon.li'],
+            ['To: John\r\n Doe <shop@anon.li>', 'To: shop@anon.li'],
+            ['TO : John <shop@anon.li>', 'TO: shop@anon.li'],
+            ['To: Name <"john doe"@x.example>', 'To: "john doe"@x.example'],
+            ['To: Name <"a\\"b"@x.example>', 'To: "a\\"b"@x.example'],
+            ['To: Family: Mum <mum@x.example>, dad@x.example;', 'To: mum@x.example, dad@x.example'],
+            ['To: undisclosed-recipients:;', 'To: undisclosed-recipients:;'],
+            ['To: John Doe', 'To: undisclosed-recipients:;'],
+            ['To: John <<shop@anon.li', 'To: undisclosed-recipients:;'],
+            ['To:', 'To: undisclosed-recipients:;'],
+        ];
+        for (const [input, expected] of cases) {
+            assert.equal(pgpMime.protectHeaders(input, entity).transportHeaders, expected, input);
+        }
+    });
+
+    it('folds a long recipient list', () => {
+        const addresses = Array.from({ length: 12 }, (_, i) => `person${i}@example.org`);
+        const block = `Cc: ${addresses.map((a, i) => `Person Number ${i} <${a}>`).join(', ')}`;
+        const { transportHeaders } = pgpMime.protectHeaders(block, entity);
+        const lines = transportHeaders.split('\r\n');
+
+        assert.ok(lines.length > 1);
+        assert.ok(lines.every(l => l.length <= 78), 'every line within 78 characters');
+        assert.ok(lines.slice(1).every(l => l.startsWith(' ')), 'continuation lines start with a space');
+        assert.equal(transportHeaders.replace(/\r\n/g, ''), `Cc: ${addresses.join(', ')}`);
+    });
 });

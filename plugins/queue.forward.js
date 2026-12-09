@@ -200,7 +200,8 @@ async function queueRawMessage({ uuid, from, to, raw, notes }) {
 // `headers`: [name, value] pairs for the outer (unencrypted) message. Headers
 // to DROP are removed before encryption — they may belong inside the entity.
 // With `encryptSubject`, the final headers (this copy's From and Reply-To
-// included) are copied inside and the outer Subject is obscured.
+// included) are copied inside, the outer Subject is obscured and the outer To
+// and Cc lose their display names.
 async function buildEncryptedCopy(raw, publicKey, headers, { encryptSubject = false } = {}) {
     const drops = headers.filter(([, value]) => value === DROP);
     let { transportHeaders, mimeEntity } = pgpMime.extractMimeEntity(setRawHeaders(raw, drops));

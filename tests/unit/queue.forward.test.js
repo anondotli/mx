@@ -656,12 +656,12 @@ describe('queue.forward PGP copies', () => {
         assert.equal(logs.warn.length, 1);
     });
 
-    it('encrypts the subject only for recipients who turned it on', async () => {
+    it('encrypts the subject and recipient names only for recipients who turned it on', async () => {
         const { publicKey, privateKey } = await openpgp.generateKey({
             type: 'ecc', curve: 'curve25519', userIDs: [{ email: 'me@example.net' }], format: 'armored',
         });
         const { queued, run } = setup();
-        const raw = 'From: a@shop.example\r\nTo: shop@anon.li\r\nSubject: Order 4411 shipped\r\n' +
+        const raw = 'From: a@shop.example\r\nTo: John Doe <shop@anon.li>\r\nSubject: Order 4411 shipped\r\n' +
             'Message-ID: <m1@shop.example>\r\nContent-Type: text/plain\r\n\r\nbody\r\n';
         const txn = await receivedTransaction(raw, {
             notes: { alias: alias([
@@ -686,6 +686,8 @@ describe('queue.forward PGP copies', () => {
         const hidden = (await readStored(byRcpt['me@example.net'])).toString('utf8');
         assert.match(hidden, /^Subject: \[\.\.\.\]$/m);
         assert.ok(!hidden.includes('4411'), 'the subject is nowhere in the clear');
+        assert.match(hidden, /^To: shop@anon\.li$/m);
+        assert.ok(!hidden.includes('John Doe'), 'the recipient name is nowhere in the clear');
         const replyTo = /^Reply-To: (.*@reply\.anon\.li)$/m.exec(hidden)[1];
 
         const inner = await decrypt(hidden);
@@ -693,11 +695,14 @@ describe('queue.forward PGP copies', () => {
         assert.match(innerHeaders, /^Subject: Order 4411 shipped$/m);
         assert.match(innerHeaders, /hp="cipher"; protected-headers="v1"/);
         assert.match(innerHeaders, /^HP-Outer: Subject: \[\.\.\.\]$/m);
+        assert.match(innerHeaders, /^To: John Doe <shop@anon\.li>$/m);
+        assert.match(innerHeaders, /^HP-Outer: To: shop@anon\.li$/m);
         assert.ok(innerHeaders.includes(`Reply-To: ${replyTo}`), "the copy's own reply token is protected too");
         assert.match(inner, /\r\nbody\r\n/);
 
         const visible = (await readStored(byRcpt['other@example.net'])).toString('utf8');
         assert.match(visible, /^Subject: Order 4411 shipped$/m);
+        assert.match(visible, /^To: John Doe <shop@anon\.li>$/m);
         assert.doesNotMatch(await decrypt(visible), /HP-Outer/);
     });
 });
